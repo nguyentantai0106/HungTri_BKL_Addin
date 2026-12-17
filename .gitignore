@@ -1,0 +1,12 @@
+# Build intermediate outputs
+obj/
+bin/
+.vs/
+*.user
+*.suo
+*.pdb
+*.bak
+*.log
+*.tmp
+Thumbs.db
+.DS_Store

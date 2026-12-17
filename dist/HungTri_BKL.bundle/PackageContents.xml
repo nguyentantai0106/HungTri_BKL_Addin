@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0"
+                    AutodeskProduct="AutoCAD"
+                    Name="HungTri BKL Du Thau"
+                    Description="HƯNG TRÍ — Bốc Khối Lượng Bản Vẽ Dự Thầu Đa Hệ MEP &amp; Chuẩn Hóa HTS/VCS (Hot-Reload)"
+                    AppVersion="2.1.0"
+                    ProductType="Application"
+                    Author="Hung Tri Industrial Refrigeration &amp; MEP"
+                    AppNameSpace="appstore.exchange.autodesk.com"
+                    ProductCode="{9A72F4B0-2D35-48E1-8C44-7F31C62E5D09}"
+                    UpgradeCode="{B21E88C1-6A90-4D72-95F3-1D4B0E8C72A1}">
+  <CompanyDetails Name="Công ty Cổ phần Công nghiệp Lạnh Hưng Trí" Url="" Email="" />
+  <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R24.3" />
+  <Components Description="AutoCAD 2019-2024 (.NET Framework 4.8) — On-Demand Command Load + Hot-Reload">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R23.0" SeriesMax="R24.3" />
+    <ComponentEntry AppName="HungTri.BklLoader"
+                    Version="2.1.0"
+                    ModuleName="./Contents/HungTri.BklLoader.dll"
+                    AppDescription="Hung Tri BKL Du Thau Hot-Reload Loader"
+                    LoadOnAutoCADStartup="False"
+                    LoadOnCommandInvocation="True">
+      <Commands GroupName="HUNGTRI_BKL">
+        <Command Local="HTBKL" Global="HTBKL" />
+        <Command Local="HUNGTRI_BKL" Global="HUNGTRI_BKL" />
+        <Command Local="HTBKL_RELOAD" Global="HTBKL_RELOAD" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+</ApplicationPackage>

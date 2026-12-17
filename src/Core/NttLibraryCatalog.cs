@@ -1,0 +1,751 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace HungTri.BklAddin.Core
+{
+    public class NttBlockEntry
+    {
+        public string AutoCADBlockName { get; set; }
+        public string OriginalAutoCADBlockName { get; set; }
+        public string DisplayName { get; set; }
+        public string SystemFolder { get; set; }   // "DHKK" or "Điện"
+        public string Category { get; set; }
+        public string Subcategory { get; set; }
+        public string SubSystem { get; set; }
+        public string ExtractedSize { get; set; }
+        public EntityShapeKind ShapeKind { get; set; }
+        public bool IsCableTrayBlock { get; set; }
+        public bool IsLengthBased { get; set; }
+    }
+
+    public static class NttLibraryCatalog
+    {
+        public const string NttHvacPipeXDataAppName = "NTT_HVAC_PIPE";
+
+        private static readonly object _sync = new object();
+        private static bool _loaded = false;
+        private static string _libraryRoot = "";
+        private static int _dhkkCount = 0;
+        private static int _electricalCount = 0;
+
+        private static Dictionary<string, NttBlockEntry> _exactMap =
+            new Dictionary<string, NttBlockEntry>(StringComparer.OrdinalIgnoreCase);
+        private static Dictionary<string, NttBlockEntry> _normalizedMap =
+            new Dictionary<string, NttBlockEntry>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool IsAvailable
+        {
+            get { EnsureLoaded(); return !string.IsNullOrEmpty(_libraryRoot) && _exactMap.Count > 0; }
+        }
+
+        public static string LibraryRootPath
+        {
+            get { EnsureLoaded(); return _libraryRoot; }
+        }
+
+        public static int DhkkCount
+        {
+            get { EnsureLoaded(); return _dhkkCount; }
+        }
+
+        public static int ElectricalCount
+        {
+            get { EnsureLoaded(); return _electricalCount; }
+        }
+
+        public static int TotalCount
+        {
+            get { EnsureLoaded(); return _dhkkCount + _electricalCount; }
+        }
+
+        public static void Reload()
+        {
+            lock (_sync)
+            {
+                _loaded = false;
+                _exactMap.Clear();
+                _normalizedMap.Clear();
+                _dhkkCount = 0;
+                _electricalCount = 0;
+                _libraryRoot = "";
+            }
+            EnsureLoaded();
+        }
+
+        public static void EnsureLoaded()
+        {
+            if (_loaded) return;
+            lock (_sync)
+            {
+                if (_loaded) return;
+                _loaded = true;
+                try
+                {
+                    RegisterBuiltInNttEntries();
+                    _libraryRoot = ResolveNttLibraryRoot();
+                    if (!string.IsNullOrEmpty(_libraryRoot))
+                    {
+                        // 1. Load DHKK catalog JSON
+                        LoadJsonArrayCatalog(Path.Combine(_libraryRoot, @"DHKK\NTT_Library_DHKK.json"), "DHKK");
+                        // 2. Load Electrical catalog JSON
+                        LoadJsonArrayCatalog(Path.Combine(_libraryRoot, @"Điện\NTT_Library_Dien.json"), "Điện");
+                        // 3. Load Electrical steel conduit catalog JSON ({ Category, Items: [...] })
+                        LoadJsonWrappedCatalog(Path.Combine(_libraryRoot, @"Điện\Ống thép luồn dây điện\NTT_Library_OngThep.json"), "Điện");
+
+                        // 4. Supplement with any .dwg files in DHKK and Điện folders not listed in JSON
+                        IndexDwgFolder(Path.Combine(_libraryRoot, "DHKK"), "DHKK");
+                        IndexDwgFolder(Path.Combine(_libraryRoot, "Điện"), "Điện");
+                    }
+                }
+                catch
+                {
+                    // Never crash AutoCAD on library load issues
+                }
+            }
+        }
+
+        public static NttBlockEntry LookupBlock(string blockName)
+        {
+            if (string.IsNullOrWhiteSpace(blockName)) return null;
+            EnsureLoaded();
+
+            string trimmed = blockName.Trim();
+            NttBlockEntry entry;
+            if (_exactMap.TryGetValue(trimmed, out entry)) return entry;
+
+            // Try stripping .dwg suffix if present
+            if (trimmed.EndsWith(".dwg", StringComparison.OrdinalIgnoreCase))
+            {
+                string noExt = trimmed.Substring(0, trimmed.Length - 4).Trim();
+                if (_exactMap.TryGetValue(noExt, out entry)) return entry;
+            }
+
+            // Try normalized lookup (ignores spaces, hyphens, underscores)
+            string norm = NormalizeKey(trimmed);
+            if (!string.IsNullOrEmpty(norm) && _normalizedMap.TryGetValue(norm, out entry)) return entry;
+
+            // Try stripping random hex suffix generated by NTT routing commands (e.g. NTT_OngCongLuon_D20_4b229c0550)
+            string noHash = StripTrailingHexHash(trimmed);
+            if (!string.Equals(noHash, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_exactMap.TryGetValue(noHash, out entry)) return entry;
+                string normNoHash = NormalizeKey(noHash);
+                if (!string.IsNullOrEmpty(normNoHash) && _normalizedMap.TryGetValue(normNoHash, out entry)) return entry;
+            }
+
+            // Try stripping NTT- / NTT_ prefix
+            string stripped = StripNttPrefix(noHash);
+            if (!string.Equals(stripped, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_exactMap.TryGetValue(stripped, out entry)) return entry;
+                string normStripped = NormalizeKey(stripped);
+                if (!string.IsNullOrEmpty(normStripped) && _normalizedMap.TryGetValue(normStripped, out entry)) return entry;
+            }
+
+            // Dynamic fallback for NTT_* / NTT-* procedural blocks (e.g. NTT_OngCongLuon_D20_4b229c0550)
+            if (trimmed.StartsWith("NTT_", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("NTT-", StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildProceduralNttEntry(noHash);
+            }
+
+            return null;
+        }
+
+        public static bool IsNttCableTrayBlockName(string blockName)
+        {
+            if (string.IsNullOrWhiteSpace(blockName)) return false;
+            string up = blockName.Trim().ToUpperInvariant().Replace(' ', '_').Replace('-', '_');
+            return up == "HTS_LADDER" ||
+                   up == "HTS_CABLE_TRAY" ||
+                   up == "HTS_CABLE_TRAY_PERFORATED" ||
+                   up == "HTS_ELBOW_LADDER" ||
+                   up == "HTS_ELBOW_CABLE_TRAY" ||
+                   up == "HTS_ELBOW_45_LADDER" ||
+                   up == "HTS_ELBOW_45_CABLE_TRAY" ||
+                   up == "HTS_GIADO" ||
+                   up.StartsWith("HTS_ELBOW_LADDER") ||
+                   up.StartsWith("HTS_ELBOW_CABLE_TRAY") ||
+                   up.StartsWith("HTS_ELBOW_45_");
+        }
+
+        /// <summary>
+        /// Exact 8-tier Daikin VRV refrigerant pipe & refnet sizing table synchronized with TaiAiAddin HvacService.cs
+        /// </summary>
+        public static void GetDaikinVrvSpecFromKw(
+            double capacityKw,
+            out double gasDiaMm,
+            out double liqDiaMm,
+            out string refnetModel,
+            out string pairSpecLabel)
+        {
+            if (capacityKw <= 5.6)
+            {
+                gasDiaMm = 12.7; liqDiaMm = 6.4; refnetModel = "KHRQ22M20T";
+            }
+            else if (capacityKw <= 16.0)
+            {
+                gasDiaMm = 15.9; liqDiaMm = 9.5; refnetModel = "KHRQ22M20T";
+            }
+            else if (capacityKw <= 22.4)
+            {
+                gasDiaMm = 19.1; liqDiaMm = 9.5; refnetModel = "KHRQ22M20T";
+            }
+            else if (capacityKw <= 33.0)
+            {
+                gasDiaMm = 22.2; liqDiaMm = 9.5; refnetModel = "KHRQ22M29T";
+            }
+            else if (capacityKw <= 47.0)
+            {
+                gasDiaMm = 28.6; liqDiaMm = 12.7; refnetModel = "KHRQ22M64T";
+            }
+            else if (capacityKw <= 67.0)
+            {
+                gasDiaMm = 28.6; liqDiaMm = 15.9; refnetModel = "KHRQ22M64T";
+            }
+            else if (capacityKw <= 95.0)
+            {
+                gasDiaMm = 34.9; liqDiaMm = 19.1; refnetModel = "KHRQ22M75T";
+            }
+            else
+            {
+                gasDiaMm = 41.3; liqDiaMm = 19.1; refnetModel = "KHRQ22M75T";
+            }
+
+            pairSpecLabel = string.Format(
+                CultureInfo.InvariantCulture,
+                "Ø{0:0.##}/Ø{1:0.##}",
+                liqDiaMm,
+                gasDiaMm);
+        }
+
+        public static string GetCondensateDrainSizeFromKw(double capacityKw, out double diaMm)
+        {
+            if (capacityKw <= 14.0) { diaMm = 27.0; return "D27"; }
+            if (capacityKw <= 35.0) { diaMm = 34.0; return "D34"; }
+            if (capacityKw <= 70.0) { diaMm = 42.0; return "D42"; }
+            diaMm = 48.0;
+            return "D48";
+        }
+
+        private static string ResolveNttLibraryRoot()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string progData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string[] candidates = new string[]
+            {
+                Path.Combine(appData, @"Autodesk\ApplicationPlugins\TaiAiAddin.bundle\Contents\Thư Viện"),
+                Path.Combine(appData, @"Autodesk\ApplicationPlugins\TaiAiAddin.bundle\Contents\Thu Viện"),
+                Path.Combine(progData, @"Autodesk\ApplicationPlugins\TaiAiAddin.bundle\Contents\Thư Viện"),
+                Path.Combine(progData, @"Autodesk\ApplicationPlugins\TaiAiAddin.bundle\Contents\Thu Viện")
+            };
+            foreach (string c in candidates)
+            {
+                if (Directory.Exists(c)) return c;
+            }
+            return "";
+        }
+
+        private static void RegisterBuiltInNttEntries()
+        {
+            // Built-in NTT HVAC dynamic/command blocks from TaiAiAddin HvacService.cs
+            AddEntry(CreateEntry("NTT_Mieng gio khuyech tan 4 huong", "Miệng gió khuếch tán 4 hướng", "DHKK", "Miệng gió & Louver", "Thiết bị", EntityShapeKind.AirTerminal));
+            AddEntry(CreateEntry("NTT_Mieng gio louver", "Miệng gió Louver chắn mưa", "DHKK", "Miệng gió & Louver", "Thiết bị", EntityShapeKind.ExhaustLouver));
+            AddEntry(CreateEntry("NTT_Mieng gio nan don", "Miệng gió nan đơn", "DHKK", "Miệng gió & Louver", "Thiết bị", EntityShapeKind.AirTerminal));
+            AddEntry(CreateEntry("NTT_Mieng gio khuyech tan tron", "Miệng gió khuếch tán tròn", "DHKK", "Miệng gió & Louver", "Thiết bị", EntityShapeKind.AirTerminal));
+            AddEntry(CreateEntry("NTT_Mieng gio sot trung", "Miệng gió sọt trứng (hồi)", "DHKK", "Miệng gió & Louver", "Thiết bị", EntityShapeKind.AirTerminal));
+            AddEntry(CreateEntry("NTT_Khop noi mem vuong", "Khớp nối mềm vuông", "DHKK", "Phụ kiện ống gió", "Phụ kiện", EntityShapeKind.FlexConnector));
+            AddEntry(CreateEntry("NTT_Khop noi mem tron", "Khớp nối mềm tròn", "DHKK", "Phụ kiện ống gió", "Phụ kiện", EntityShapeKind.FlexConnector));
+            AddEntry(CreateEntry("NTT_Van gio vuong VCD", "Van gió vuông VCD", "DHKK", "Van gió & Van chặn lửa", "Phụ kiện", EntityShapeKind.AirDamper));
+            AddEntry(CreateEntry("NTT_Van gio tron VCD", "Van gió tròn VCD", "DHKK", "Van gió & Van chặn lửa", "Phụ kiện", EntityShapeKind.AirDamper));
+            AddEntry(CreateEntry("NTT_Van chan lua FD", "Van chặn lửa FD", "DHKK", "Van gió & Van chặn lửa", "Phụ kiện", EntityShapeKind.AirDamper));
+            AddEntry(CreateEntry("NTT_Van chan lua dieu khien bang motor MFD", "Van chặn lửa motor MFD", "DHKK", "Van gió & Van chặn lửa", "Phụ kiện", EntityShapeKind.AirDamper));
+            AddEntry(CreateEntry("NTT_Van gio mot chieu RND", "Van gió 1 chiều RND", "DHKK", "Van gió & Van chặn lửa", "Phụ kiện", EntityShapeKind.AirDamper));
+            AddEntry(CreateEntry("NTT-BOCHIAGA", "Bộ chia gas VRV (Refnet)", "DHKK", "Bộ chia gas VRV", "Phụ kiện", EntityShapeKind.RefnetJoint));
+            AddEntry(CreateEntry("Bo_Chia_Gas_Daikin_KHRQ22M20T", "Bộ chia gas Daikin KHRQ22M20T", "DHKK", "Bộ chia gas VRV", "Phụ kiện", EntityShapeKind.RefnetJoint));
+            AddEntry(CreateEntry("Bo_Chia_Gas_Daikin_KHRQ22M29T", "Bộ chia gas Daikin KHRQ22M29T", "DHKK", "Bộ chia gas VRV", "Phụ kiện", EntityShapeKind.RefnetJoint));
+            AddEntry(CreateEntry("Bo_Chia_Gas_Daikin_KHRQ22M64T", "Bộ chia gas Daikin KHRQ22M64T", "DHKK", "Bộ chia gas VRV", "Phụ kiện", EntityShapeKind.RefnetJoint));
+            AddEntry(CreateEntry("Bo_Chia_Gas_Daikin_KHRQ22M75T", "Bộ chia gas Daikin KHRQ22M75T", "DHKK", "Bộ chia gas VRV", "Phụ kiện", EntityShapeKind.RefnetJoint));
+
+            // Built-in NTT Cable Tray blocks from TaiAiAddin CableTrayService.cs
+            AddEntry(CreateEntry("HTS_Ladder", "Thang cáp (Cable Ladder)", "Điện", "Thang máng cáp & Giá đỡ", "Thiết bị", EntityShapeKind.Straight, true, true));
+            AddEntry(CreateEntry("HTS_Cable_Tray", "Máng cáp (Cable Tray)", "Điện", "Thang máng cáp & Giá đỡ", "Thiết bị", EntityShapeKind.Straight, true, true));
+            AddEntry(CreateEntry("HTS_Cable_Tray_Perforated", "Khay cáp đột lỗ (Perforated Tray)", "Điện", "Thang máng cáp & Giá đỡ", "Thiết bị", EntityShapeKind.Straight, true, true));
+            AddEntry(CreateEntry("HTS_Elbow_Ladder", "Co 90° thang cáp", "Điện", "Thang máng cáp & Giá đỡ", "Phụ kiện", EntityShapeKind.Elbow, true, false));
+            AddEntry(CreateEntry("HTS_Elbow_Cable_Tray", "Co 90° máng cáp", "Điện", "Thang máng cáp & Giá đỡ", "Phụ kiện", EntityShapeKind.Elbow, true, false));
+            AddEntry(CreateEntry("HTS_Elbow_45_Ladder", "Co 45° thang cáp", "Điện", "Thang máng cáp & Giá đỡ", "Phụ kiện", EntityShapeKind.Elbow, true, false));
+            AddEntry(CreateEntry("HTS_Elbow_45_Cable_Tray", "Co 45° máng cáp", "Điện", "Thang máng cáp & Giá đỡ", "Phụ kiện", EntityShapeKind.Elbow, true, false));
+            AddEntry(CreateEntry("HTS_GIADO", "Giá đỡ treo trần Unistrut TMC", "Điện", "Thang máng cáp & Giá đỡ", "Phụ kiện", EntityShapeKind.CableTraySupport, true, false));
+        }
+
+        private static NttBlockEntry CreateEntry(
+            string blockName, string displayName, string sysFolder,
+            string subSystem, string subCategory, EntityShapeKind kind,
+            bool isTmc = false, bool isLengthBased = false)
+        {
+            return new NttBlockEntry
+            {
+                AutoCADBlockName = blockName,
+                OriginalAutoCADBlockName = StripNttPrefix(blockName),
+                DisplayName = displayName,
+                SystemFolder = sysFolder,
+                Category = sysFolder == "DHKK" ? "Điều hòa không khí" : "Điện",
+                Subcategory = subCategory,
+                SubSystem = subSystem,
+                ExtractedSize = ExtractSizeFromText(blockName + " " + displayName),
+                ShapeKind = kind,
+                IsCableTrayBlock = isTmc,
+                IsLengthBased = isLengthBased
+            };
+        }
+
+        private static void LoadJsonArrayCatalog(string jsonPath, string defaultSystemFolder)
+        {
+            if (!File.Exists(jsonPath)) return;
+            try
+            {
+                string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = int.MaxValue;
+                object[] arr = ser.DeserializeObject(raw) as object[];
+                if (arr == null) return;
+
+                foreach (object obj in arr)
+                {
+                    Dictionary<string, object> dict = obj as Dictionary<string, object>;
+                    if (dict == null) continue;
+                    string bName = GetString(dict, "AutoCADBlockName");
+                    if (string.IsNullOrWhiteSpace(bName)) continue;
+
+                    string origName = GetString(dict, "OriginalAutoCADBlockName");
+                    string name = GetString(dict, "Name");
+                    string cat = GetString(dict, "Category");
+                    string subCat = GetString(dict, "Subcategory");
+                    string subSys = GetString(dict, "SubSystem");
+                    string sysFolder = GetString(dict, "SystemFolder");
+                    if (string.IsNullOrWhiteSpace(sysFolder)) sysFolder = defaultSystemFolder;
+
+                    if (string.IsNullOrWhiteSpace(name)) name = StripNttPrefix(bName);
+
+                    NttBlockEntry entry = new NttBlockEntry
+                    {
+                        AutoCADBlockName = bName.Trim(),
+                        OriginalAutoCADBlockName = (origName ?? "").Trim(),
+                        DisplayName = name.Trim(),
+                        SystemFolder = sysFolder.Trim(),
+                        Category = (cat ?? "").Trim(),
+                        Subcategory = (subCat ?? "").Trim(),
+                        SubSystem = (subSys ?? "").Trim(),
+                        ExtractedSize = ExtractSizeFromText(bName + " " + name),
+                        IsCableTrayBlock = IsNttCableTrayBlockName(bName)
+                    };
+                    entry.ShapeKind = ClassifyEntryShapeKind(entry);
+                    entry.IsLengthBased = IsLengthBasedEntry(entry);
+                    AddEntry(entry);
+                }
+            }
+            catch
+            {
+                // Ignore malformed JSON file gracefully
+            }
+        }
+
+        private static void LoadJsonWrappedCatalog(string jsonPath, string defaultSystemFolder)
+        {
+            if (!File.Exists(jsonPath)) return;
+            try
+            {
+                string raw = File.ReadAllText(jsonPath, Encoding.UTF8);
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                ser.MaxJsonLength = int.MaxValue;
+                Dictionary<string, object> root = ser.DeserializeObject(raw) as Dictionary<string, object>;
+                if (root == null) return;
+
+                string cat = GetString(root, "Category");
+                object itemsObj;
+                if (!root.TryGetValue("Items", out itemsObj)) return;
+                object[] arr = itemsObj as object[];
+                if (arr == null) return;
+
+                foreach (object obj in arr)
+                {
+                    Dictionary<string, object> dict = obj as Dictionary<string, object>;
+                    if (dict == null) continue;
+                    string bName = GetString(dict, "AutoCADBlockName");
+                    if (string.IsNullOrWhiteSpace(bName)) continue;
+
+                    string name = GetString(dict, "Name");
+                    string grp = GetString(dict, "Group");
+                    if (string.IsNullOrWhiteSpace(name)) name = StripNttPrefix(bName);
+
+                    NttBlockEntry entry = new NttBlockEntry
+                    {
+                        AutoCADBlockName = bName.Trim(),
+                        OriginalAutoCADBlockName = StripNttPrefix(bName),
+                        DisplayName = name.Trim(),
+                        SystemFolder = defaultSystemFolder,
+                        Category = string.IsNullOrWhiteSpace(cat) ? "Ống thép luồn dây điện" : cat.Trim(),
+                        Subcategory = string.IsNullOrWhiteSpace(grp) ? "Phụ kiện" : grp.Trim(),
+                        SubSystem = string.IsNullOrWhiteSpace(grp) ? "Ống luồn dây & Hộp đấu nối" : grp.Trim(),
+                        ExtractedSize = ExtractSizeFromText(bName + " " + name)
+                    };
+                    entry.ShapeKind = ClassifyEntryShapeKind(entry);
+                    entry.IsLengthBased = IsLengthBasedEntry(entry);
+                    AddEntry(entry);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void IndexDwgFolder(string folderPath, string sysFolder)
+        {
+            if (!Directory.Exists(folderPath)) return;
+            try
+            {
+                foreach (string file in Directory.GetFiles(folderPath, "*.dwg", SearchOption.AllDirectories))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(file);
+                    if (string.IsNullOrWhiteSpace(stem)) continue;
+                    if (_exactMap.ContainsKey(stem)) continue;
+
+                    string parentDir = Path.GetFileName(Path.GetDirectoryName(file)) ?? "";
+                    NttBlockEntry entry = new NttBlockEntry
+                    {
+                        AutoCADBlockName = stem,
+                        OriginalAutoCADBlockName = StripNttPrefix(stem),
+                        DisplayName = CleanDisplayNameFromFile(stem),
+                        SystemFolder = sysFolder,
+                        Category = sysFolder == "DHKK" ? "Điều hòa không khí" : "Điện",
+                        Subcategory = parentDir,
+                        SubSystem = string.IsNullOrWhiteSpace(parentDir) ? sysFolder : parentDir,
+                        ExtractedSize = ExtractSizeFromText(stem),
+                        IsCableTrayBlock = IsNttCableTrayBlockName(stem)
+                    };
+                    entry.ShapeKind = ClassifyEntryShapeKind(entry);
+                    entry.IsLengthBased = IsLengthBasedEntry(entry);
+                    AddEntry(entry);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void AddEntry(NttBlockEntry entry)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(entry.AutoCADBlockName)) return;
+
+            bool isNew = !_exactMap.ContainsKey(entry.AutoCADBlockName);
+            if (isNew)
+            {
+                _exactMap[entry.AutoCADBlockName] = entry;
+                if (string.Equals(entry.SystemFolder, "DHKK", StringComparison.OrdinalIgnoreCase))
+                    _dhkkCount++;
+                else
+                    _electricalCount++;
+            }
+
+            string norm = NormalizeKey(entry.AutoCADBlockName);
+            if (!string.IsNullOrEmpty(norm) && !_normalizedMap.ContainsKey(norm))
+            {
+                _normalizedMap[norm] = entry;
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.OriginalAutoCADBlockName))
+            {
+                if (!_exactMap.ContainsKey(entry.OriginalAutoCADBlockName))
+                {
+                    _exactMap[entry.OriginalAutoCADBlockName] = entry;
+                }
+                string normOrig = NormalizeKey(entry.OriginalAutoCADBlockName);
+                if (!string.IsNullOrEmpty(normOrig) && !_normalizedMap.ContainsKey(normOrig))
+                {
+                    _normalizedMap[normOrig] = entry;
+                }
+            }
+        }
+
+        private static EntityShapeKind ClassifyEntryShapeKind(NttBlockEntry entry)
+        {
+            string sys = (entry.SystemFolder ?? "").ToUpperInvariant();
+            string sub = (entry.SubSystem ?? "").ToUpperInvariant();
+            string cat = (entry.Category ?? "").ToUpperInvariant();
+            string subCat = (entry.Subcategory ?? "").ToUpperInvariant();
+            string name = ((entry.AutoCADBlockName ?? "") + " " + (entry.DisplayName ?? "")).ToUpperInvariant();
+
+            if (entry.IsCableTrayBlock)
+            {
+                if (name.Contains("GIADO")) return EntityShapeKind.CableTraySupport;
+                if (name.Contains("ELBOW")) return EntityShapeKind.Elbow;
+                return EntityShapeKind.Straight;
+            }
+
+            // DHKK classification
+            if (sys == "DHKK" || cat.Contains("ĐIỀU HÒA") || cat.Contains("HVAC"))
+            {
+                if (name.Contains("BOCHIAGA") || name.Contains("KHRQ") || name.Contains("REFNET") || name.Contains("CHIA GAS"))
+                    return EntityShapeKind.RefnetJoint;
+                if (sub.Contains("HỘP GIÓ") || name.Contains("PLENUM") || name.Contains("HOP GIO") || name.Contains("HOPGIO"))
+                {
+                    if (name.Contains("HOI") || name.Contains("_R") || name.Contains("RETURN"))
+                        return EntityShapeKind.ReturnPlenumBox;
+                    return EntityShapeKind.SupplyPlenumBox;
+                }
+                if (sub.Contains("VAN GIÓ") || name.Contains("VCD") || name.Contains("MFD") || name.Contains("RND") ||
+                    Regex.IsMatch(name, @"(?:^|[-_\s])(FD|MD|OBD|NRD)(?:$|[-_\s\d])") || name.Contains("VAN GIO") || name.Contains("VAN CHAN LUA"))
+                    return EntityShapeKind.AirDamper;
+                if (name.Contains("LOUVER") || name.Contains("EAL") || name.Contains("FAL") || name.Contains("OAL"))
+                {
+                    if (name.Contains("TUOI") || name.Contains("FRESH") || name.Contains("FAL") || name.Contains("OAL"))
+                        return EntityShapeKind.FreshAirLouver;
+                    return EntityShapeKind.ExhaustLouver;
+                }
+                if (sub.Contains("MIỆNG GIÓ") || name.Contains("MIENG GIO") || name.Contains("HEPA") || name.Contains("DIFFUSER") || name.Contains("GRILLE"))
+                    return EntityShapeKind.AirTerminal;
+                if (name.Contains("KHOP NOI MEM") || name.Contains("KHOPNOIMEM") || name.Contains("FLEX_CONN") || name.Contains("CANVAS"))
+                    return EntityShapeKind.FlexConnector;
+                if (name.Contains("TIEU AM") || name.Contains("SILENCER"))
+                    return EntityShapeKind.Silencer;
+                if (name.Contains("GOT GIAY") || name.Contains("GOTGIAY") || name.Contains("SHOE") || name.Contains("CO TRICH"))
+                    return EntityShapeKind.ShoeTap;
+                if (sub.Contains("ỐNG GIÓ"))
+                {
+                    if (name.Contains("CO_") || name.Contains("CUT") || name.Contains("ELBOW") || name.Contains("BEND"))
+                        return EntityShapeKind.Elbow;
+                    if (name.Contains("CON_") || name.Contains("REDUCER") || name.Contains("TRANS"))
+                        return EntityShapeKind.Reducer;
+                    if (name.Contains("TE_") || name.Contains("TEE") || name.Contains("WYE") || name.Contains("CROSS"))
+                        return EntityShapeKind.TeeOrCross;
+                    if (name.Contains("BIT") || name.Contains("CAP"))
+                        return EntityShapeKind.EndCap;
+                    return EntityShapeKind.Straight;
+                }
+                if (sub.Contains("QUẠT") || sub.Contains("FCU") || sub.Contains("AHU") || sub.Contains("ĐIỀU HÒA") || sub.Contains("CHILLER") ||
+                    subCat.Contains("THIẾT BỊ"))
+                    return EntityShapeKind.HvacEquipment;
+                return EntityShapeKind.BlockItem;
+            }
+
+            // Electrical classification
+            if (sub.Contains("CHIẾU SÁNG") || name.Contains("DEN_") || name.Contains("ĐÈN") || name.Contains("LAMP") || name.Contains("LIGHT") || name.Contains("LED"))
+                return EntityShapeKind.LightingFixture;
+            if (sub.Contains("CÔNG TẮC") || sub.Contains("Ổ CẮM") || name.Contains("CONG TAC") || name.Contains("O CAM") || name.Contains("SOCKET") || name.Contains("SWITCH"))
+                return EntityShapeKind.SwitchSocket;
+            if (sub.Contains("ĐIỆN NHẸ") || sub.Contains("ELV") || name.Contains("CAMERA") || name.Contains("WIFI") || name.Contains("MẠNG") || name.Contains("LOA"))
+                return EntityShapeKind.ElvDevice;
+            if (sub.Contains("THANG MÁNG CÁP") || name.Contains("GIADO") || name.Contains("GIA DO") || name.Contains("UNISTRUT"))
+            {
+                if (name.Contains("GIADO") || name.Contains("GIA DO") || name.Contains("SUPPORT"))
+                    return EntityShapeKind.CableTraySupport;
+                if (name.Contains("CO ") || name.Contains("ELBOW") || name.Contains("CUT"))
+                    return EntityShapeKind.Elbow;
+                if (name.Contains("TE ") || name.Contains("TEE") || name.Contains("CHAC"))
+                    return EntityShapeKind.TeeOrCross;
+                if (name.Contains("GIAM") || name.Contains("REDUCER"))
+                    return EntityShapeKind.Reducer;
+                return EntityShapeKind.Straight;
+            }
+            if (sub.Contains("ỐNG THÉP") || sub.Contains("ỐNG LUỒN") || sub.Contains("ỐNG ĐIỆN") || sub.Contains("RUỘT GÀ") ||
+                cat.Contains("ỐNG THÉP") || name.Contains("NTT_EMT") || name.Contains("NTT_IMC") || name.Contains("NTT_FMC") ||
+                name.Contains("ONG DIEN") || name.Contains("_ONG_D") || name.Contains("ONGCONGLUON") ||
+                name.Contains("ONGLENXUONG") || name.Contains("ONGCUNG") || name.Contains("RUOTGA") ||
+                name.Contains("NTT_DAZ") || name.Contains("UONONG") ||
+                name.Contains("MANGSONG") || name.Contains("NOIGIAM") || name.Contains("NAPBOX") ||
+                name.Contains("KEPONG") || name.Contains("KEP ONG") || name.Contains("DAUNOI") || name.Contains("DAU NOI") ||
+                name.Contains("KHOPNOI") || name.Contains("BOXCHIA") || name.Contains("BOXVUONG") ||
+                name.Contains("CO45_ONG") || name.Contains("CO90_ONG") || name.Contains("TE_ONG"))
+            {
+                // Check fittings first so "NoiCungRuotGa" / "DauNoiRuotGa" are never misclassified as pipes
+                if (name.Contains("DAUNOI") || name.Contains("DAU NOI") || name.Contains("KHOPNOI") ||
+                    name.Contains("NOICUNGRUOTGA") || name.Contains("NOIFMC") || name.Contains("NOIGIAM") ||
+                    name.Contains("MANGSONG") || name.Contains("KEPONG") || name.Contains("BOX") ||
+                    name.Contains("CO45") || name.Contains("CO90_ONG") || name.Contains("TE_ONG"))
+                {
+                    return EntityShapeKind.ConduitFitting;
+                }
+                if (name.Contains("ONGTHANG") || name.Contains("ONG_THANG") || name.Contains("ONGCUNG") ||
+                    name.Contains("ONGCONGLUON") || name.Contains("ONGLENXUONG") || name.Contains("NTT_DAZ") ||
+                    name.Contains("UONONG") || name.Contains("ONGDUNG") ||
+                    name.Contains("ONG_DUNG") || name.Contains("TRUCDUNG") || name.Contains("RISER") ||
+                    name.Contains("FMC_THANG") || name.Contains("FMC_CONG") || name.Contains("RUOTGA_THANG") ||
+                    name.Contains("RUOTGA_CONG") || name.Contains("RUOTGALIEN") ||
+                    name.Contains("ỐNG THẲNG") || name.Contains("ỐNG CỨNG") ||
+                    name.Contains("ỐNG CONG LƯỢN") || name.Contains("ỐNG LÊN XUỐNG") || name.Contains("TRỤC ĐỨNG") ||
+                    name.Contains("THẲNG"))
+                {
+                    return EntityShapeKind.ConduitPipe;
+                }
+                return EntityShapeKind.ConduitFitting;
+            }
+            if (sub.Contains("TỦ ĐIỆN") || sub.Contains("ĐÓNG CẮT") || sub.Contains("SOLAR") || sub.Contains("MẶT TRỜI") ||
+                sub.Contains("CHỐNG SÉT") || sub.Contains("HẠ TẦNG") || subCat.Contains("THIẾT BỊ"))
+                return EntityShapeKind.ElectricalEquipment;
+
+            return EntityShapeKind.ElectricalEquipment;
+        }
+
+        private static bool IsLengthBasedEntry(NttBlockEntry entry)
+        {
+            if (entry == null) return false;
+            if (entry.IsCableTrayBlock && entry.ShapeKind == EntityShapeKind.Straight) return true;
+            if (entry.ShapeKind == EntityShapeKind.ConduitPipe) return true;
+            return false;
+        }
+
+        private static string GetString(Dictionary<string, object> dict, string key)
+        {
+            object val;
+            if (dict != null && dict.TryGetValue(key, out val) && val != null)
+                return val.ToString();
+            return "";
+        }
+
+        private static string StripTrailingHexHash(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            // Strip procedural suffix like _4b229c0550 or _4b229c1927a (6-16 hex/alphanum chars with digits)
+            Match m = Regex.Match(name.Trim(), @"^(.+)_([0-9a-fA-F]{6,16})$");
+            if (m.Success)
+            {
+                return m.Groups[1].Value.Trim();
+            }
+            return name.Trim();
+        }
+
+        private static NttBlockEntry BuildProceduralNttEntry(string cleanBlockName)
+        {
+            string up = (cleanBlockName ?? "").ToUpperInvariant();
+            string size = ExtractSizeFromText(cleanBlockName);
+            string displayName = CleanDisplayNameFromFile(cleanBlockName);
+            string sysFolder = "Điện";
+            string subSystem = "Ống luồn dây & Phụ kiện (NTT)";
+
+            if (up.Contains("ONGLENXUONG"))
+            {
+                // Use same canonical conduit name as OngCungLien so horizontal + vertical segments sum into ONE BOQ row!
+                displayName = string.IsNullOrEmpty(size)
+                    ? "Ống cứng PVC luồn dây"
+                    : ("Ống cứng PVC luồn dây " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("NTT_DAZ") || up.StartsWith("DAZ_"))
+            {
+                displayName = string.IsNullOrEmpty(size)
+                    ? "Ống cứng PVC luồn dây"
+                    : ("Ống cứng PVC luồn dây " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("RUOTGALIEN"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Ống ruột gà luồn dây" : ("Ống ruột gà luồn dây " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("UONONG"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Ống uốn cong" : ("Ống uốn cong " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("ONGCONGLUON"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Ống luồn dây cong lượn" : ("Ống luồn dây cong lượn " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("ONGCUNGLIEN"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Ống cứng PVC luồn dây" : ("Ống cứng PVC luồn dây " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("ONGCUNG") || up.Contains("ONGTHANG") || up.Contains("ONG_THANG"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Ống luồn dây thẳng" : ("Ống luồn dây thẳng " + size);
+                subSystem = "Ống luồn dây điện (NTT)";
+            }
+            else if (up.Contains("KEPONG"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Kẹp ống" : ("Kẹp ống " + size);
+                subSystem = "Phụ kiện ống điện (NTT)";
+            }
+            else if (up.Contains("DAUNOIREN"))
+            {
+                displayName = string.IsNullOrEmpty(size) ? "Đầu nối ren" : ("Đầu nối ren " + size);
+                subSystem = "Phụ kiện ống điện (NTT)";
+            }
+            else if (up.Contains("ONGGIO") || up.Contains("MIENGGIO") || up.Contains("VANGIO") || up.Contains("BOCHIAGA"))
+            {
+                sysFolder = "DHKK";
+                subSystem = "Ống gió & Phụ kiện DHKK (NTT)";
+            }
+
+            NttBlockEntry entry = new NttBlockEntry
+            {
+                AutoCADBlockName = cleanBlockName,
+                OriginalAutoCADBlockName = StripNttPrefix(cleanBlockName),
+                DisplayName = displayName,
+                SystemFolder = sysFolder,
+                Category = sysFolder == "DHKK" ? "Điều hòa không khí" : "Điện",
+                Subcategory = "Đối tượng NTT",
+                SubSystem = subSystem,
+                ExtractedSize = size
+            };
+            entry.ShapeKind = ClassifyEntryShapeKind(entry);
+            entry.IsLengthBased = IsLengthBasedEntry(entry);
+            return entry;
+        }
+
+        private static string StripNttPrefix(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            string s = name.Trim();
+            if (s.StartsWith("NTT-", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("NTT_", StringComparison.OrdinalIgnoreCase))
+            {
+                return s.Substring(4).Trim();
+            }
+            return s;
+        }
+
+        private static string NormalizeKey(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            StringBuilder sb = new StringBuilder(text.Length);
+            foreach (char c in text.ToUpperInvariant())
+            {
+                if (char.IsLetterOrDigit(c)) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static string CleanDisplayNameFromFile(string stem)
+        {
+            string s = StripNttPrefix(stem);
+            return s.Replace('_', ' ').Trim();
+        }
+
+        private static string ExtractSizeFromText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            // WxH or WxHxL (e.g. 600x600, 305x305x150mm, W300xH100)
+            Match mRect = Regex.Match(text, @"\bW?(\d{2,4})\s*[xX×]\s*H?(\d{2,4})(?:\s*[xX×]\s*(\d{2,4}))?", RegexOptions.IgnoreCase);
+            if (mRect.Success)
+            {
+                if (mRect.Groups[3].Success)
+                    return mRect.Groups[1].Value + "x" + mRect.Groups[2].Value + "x" + mRect.Groups[3].Value;
+                return mRect.Groups[1].Value + "x" + mRect.Groups[2].Value;
+            }
+            // DN / D / Ø (e.g. DN50, D32, Ø25, NTT_OngLenXuong_D20_U)
+            Match mDia = Regex.Match(text, @"(?:^|[^A-Za-z])(DN\d{2,4}|[DØΦ]\d{2,4}(?:\.\d+)?)(?=$|[^0-9A-Za-z]|_)", RegexOptions.IgnoreCase);
+            if (mDia.Success)
+            {
+                return mDia.Groups[1].Value.ToUpperInvariant();
+            }
+            return "";
+        }
+    }
+}
