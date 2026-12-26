@@ -20,6 +20,7 @@ namespace HungTri.BklAddin.Export
             public string Name;
             public List<RowSpec> Rows = new List<RowSpec>();
             public double[] ColWidths;
+            public string AutoFilterRef;
         }
 
         private class RowSpec
@@ -72,17 +73,18 @@ namespace HungTri.BklAddin.Export
             if (isElectricalOnly)
             {
                 // Electrical / TMC BOQ layout: NO sheet metal area (m²) columns, ĐVT placed right after KL,
-                // centered STT/Hệ thống/Dày/KL/ĐVT/KL+HH, system displayed as "Hệ thống điện", plus Diễn giải chi tiết!
-                s1.ColWidths = new double[] { 6, 16, 44, 18, 34, 11, 12, 9, 12, 64 };
+                // centered STT/Hệ thống/Màu sắc/Dày/KL/ĐVT/KL+HH, system displayed as "Hệ thống điện", plus Diễn giải chi tiết!
+                s1.ColWidths = new double[] { 6, 16, 40, 22, 18, 34, 11, 12, 9, 12, 64 };
                 s1.Rows.Add(MakeHeaderRow(new string[]
                 {
-                    "STT", "Hệ thống", "Loại vật tư", "Phân loại", "Quy cách",
+                    "STT", "Hệ thống", "Loại vật tư", "Màu sắc", "Phân loại", "Quy cách",
                     "Dày (mm)", "KL", "ĐVT", "KL + HH", "Diễn giải chi tiết"
                 }));
 
                 int stt = 1;
                 double totLen = 0, totLenW = 0;
                 int totPcs = 0;
+                int totVtpRows = 0;
                 foreach (TakeoffSummaryRow r in summaryRows)
                 {
                     bool isLen = string.Equals(r.PrimaryUnit, "m", StringComparison.OrdinalIgnoreCase);
@@ -93,6 +95,7 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(NumCell(stt++, 8));
                     row.Cells.Add(TextCell("Hệ thống điện", 8));
                     row.Cells.Add(TextCell(r.MaterialName, 0));
+                    row.Cells.Add(TextCell(ExtractColorDisplay(r.MaterialName, null), 8));
                     row.Cells.Add(TextCell(r.ShapeKindLabel, 0));
                     row.Cells.Add(TextCell(r.SizeSpec, 0));
                     row.Cells.Add(r.SheetThicknessMm > 0 ? NumCell(r.SheetThicknessMm, 9) : TextCell("-", 8));
@@ -103,7 +106,13 @@ namespace HungTri.BklAddin.Export
                     s1.Rows.Add(row);
 
                     if (isLen) { totLen += r.TotalLengthM; totLenW += r.TotalLengthWithWasteM; }
+                    else if (string.Equals(r.ShapeKindLabel, "Vật tư phụ", StringComparison.OrdinalIgnoreCase)) { totVtpRows++; }
                     else { totPcs += r.Count; }
+                }
+
+                if (summaryRows.Count > 0)
+                {
+                    s1.AutoFilterRef = string.Format("A4:{0}{1}", ColIndexToLetter(s1.ColWidths.Length - 1), 4 + summaryRows.Count);
                 }
 
                 // Grand Total Row (Electrical)
@@ -111,8 +120,12 @@ namespace HungTri.BklAddin.Export
                 totalRow.Cells.Add(TextCell("", 10));
                 totalRow.Cells.Add(TextCell("TỔNG CỘNG", 10));
                 totalRow.Cells.Add(TextCell("", 5));
+                totalRow.Cells.Add(TextCell("", 10));
                 totalRow.Cells.Add(TextCell("", 5));
-                totalRow.Cells.Add(TextCell(string.Format(CultureInfo.InvariantCulture, "Tổng dài: {0:0.00} m | Tổng thiết bị/PK: {1} cái", totLen, totPcs), 5));
+                string summaryNote = totVtpRows > 0
+                    ? string.Format(CultureInfo.InvariantCulture, "Tổng dài: {0:0.00} m | PK/TB: {1} cái | VTP: {2} hạng mục", totLen, totPcs, totVtpRows)
+                    : string.Format(CultureInfo.InvariantCulture, "Tổng dài: {0:0.00} m | Tổng thiết bị/PK: {1} cái", totLen, totPcs);
+                totalRow.Cells.Add(TextCell(summaryNote, 5));
                 totalRow.Cells.Add(TextCell("", 10));
                 totalRow.Cells.Add(NumCell(totLen, 11));
                 totalRow.Cells.Add(TextCell("m", 10));
@@ -122,10 +135,10 @@ namespace HungTri.BklAddin.Export
             }
             else
             {
-                s1.ColWidths = new double[] { 6, 13, 30, 18, 28, 11, 10, 13, 13, 10, 14, 14, 48 };
+                s1.ColWidths = new double[] { 6, 13, 30, 22, 18, 28, 11, 10, 13, 13, 10, 14, 14, 48 };
                 s1.Rows.Add(MakeHeaderRow(new string[]
                 {
-                    "STT", "Hệ thống", "Loại vật tư", "Phân loại", "Quy cách",
+                    "STT", "Hệ thống", "Loại vật tư", "Màu sắc", "Phân loại", "Quy cách",
                     "Dày tôn (mm)", "SL (cái)", "Dài (m)", "DT tôn (m²)",
                     "ĐVT", "Dài + HH (m)", "DT + HH (m²)", "Diễn giải chi tiết"
                 }));
@@ -139,6 +152,7 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(NumCell(stt++, 0));
                     row.Cells.Add(TextCell(r.SystemLabel, 0));
                     row.Cells.Add(TextCell(r.MaterialName, 0));
+                    row.Cells.Add(TextCell(ExtractColorDisplay(r.MaterialName, null), 8));
                     row.Cells.Add(TextCell(r.ShapeKindLabel, 0));
                     row.Cells.Add(TextCell(r.SizeSpec, 0));
                     row.Cells.Add(r.SheetThicknessMm > 0 ? NumCell(r.SheetThicknessMm, 4) : TextCell("-", 0));
@@ -158,10 +172,16 @@ namespace HungTri.BklAddin.Export
                     totAreaW += r.TotalAreaWithWasteM2;
                 }
 
+                if (summaryRows != null && summaryRows.Count > 0)
+                {
+                    s1.AutoFilterRef = string.Format("A4:{0}{1}", ColIndexToLetter(s1.ColWidths.Length - 1), 4 + summaryRows.Count);
+                }
+
                 // Grand Total Row
                 RowSpec totalRow = new RowSpec { Height = 22 };
                 totalRow.Cells.Add(TextCell("", 5));
                 totalRow.Cells.Add(TextCell("TỔNG CỘNG", 5));
+                totalRow.Cells.Add(TextCell("", 5));
                 totalRow.Cells.Add(TextCell("", 5));
                 totalRow.Cells.Add(TextCell("", 5));
                 totalRow.Cells.Add(TextCell("", 5));
@@ -187,10 +207,10 @@ namespace HungTri.BklAddin.Export
 
             if (isElectricalOnly)
             {
-                s2.ColWidths = new double[] { 6, 11, 10, 24, 16, 26, 16, 28, 18, 11, 12, 16, 28 };
+                s2.ColWidths = new double[] { 6, 11, 14, 24, 16, 26, 22, 16, 28, 18, 11, 12, 16, 28 };
                 s2.Rows.Add(MakeHeaderRow(new string[]
                 {
-                    "STT", "Handle", "Hệ thống", "Layer gốc", "Loại CAD", "Vật tư",
+                    "STT", "Handle", "Hệ thống", "Layer gốc", "Loại CAD", "Vật tư", "Màu sắc",
                     "Phân loại", "Quy cách", "EL / BOP", "Dài (m)", "Cao độ H (m)",
                     "Trạng thái QA", "Ghi chú"
                 }));
@@ -199,6 +219,7 @@ namespace HungTri.BklAddin.Export
                 foreach (TakeoffItem it in detailItems)
                 {
                     int st = it.IsWarning ? 7 : 0;
+                    int cst = it.IsWarning ? 7 : 8;
                     int nst = it.IsWarning ? 7 : 4;
                     bool isPureVert = it.VerticalHeightM > 0.001 && Math.Abs(it.LengthM - it.VerticalHeightM) < 0.05;
                     RowSpec row = new RowSpec { Height = 18 };
@@ -208,6 +229,7 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(TextCell(it.Layer, st));
                     row.Cells.Add(TextCell(it.SourceEntityType, st));
                     row.Cells.Add(TextCell(it.MaterialName, st));
+                    row.Cells.Add(TextCell(ExtractColorDisplay(it.MaterialName, it.Layer), cst));
                     row.Cells.Add(TextCell(it.ShapeKindLabel, st));
                     row.Cells.Add(TextCell(it.SizeSpec, st));
                     row.Cells.Add(TextCell(it.ElevationText, st));
@@ -217,13 +239,18 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(TextCell(it.StatusNote, st));
                     s2.Rows.Add(row);
                 }
+
+                if (detailItems != null && detailItems.Count > 0)
+                {
+                    s2.AutoFilterRef = string.Format("A3:{0}{1}", ColIndexToLetter(s2.ColWidths.Length - 1), 3 + detailItems.Count);
+                }
             }
             else
             {
-                s2.ColWidths = new double[] { 6, 12, 12, 24, 14, 24, 16, 18, 16, 11, 11, 12, 16, 20, 28 };
+                s2.ColWidths = new double[] { 6, 12, 12, 24, 14, 24, 22, 16, 18, 16, 11, 11, 12, 16, 20, 28 };
                 s2.Rows.Add(MakeHeaderRow(new string[]
                 {
-                    "STT", "Handle", "Hệ thống", "Layer gốc", "Loại CAD", "Vật tư",
+                    "STT", "Handle", "Hệ thống", "Layer gốc", "Loại CAD", "Vật tư", "Màu sắc",
                     "Phân loại", "Quy cách", "EL / BOP", "W đo (mm)", "Dài (m)", "DT (m²)",
                     "Text bắt được", "Trạng thái QA", "Ghi chú"
                 }));
@@ -232,6 +259,7 @@ namespace HungTri.BklAddin.Export
                 foreach (TakeoffItem it in detailItems)
                 {
                     int st = it.IsWarning ? 7 : 0;
+                    int cst = it.IsWarning ? 7 : 8;
                     int nst = it.IsWarning ? 7 : 4;
                     RowSpec row = new RowSpec { Height = 18 };
                     row.Cells.Add(NumCell(dStt++, 8));
@@ -240,6 +268,7 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(TextCell(it.Layer, st));
                     row.Cells.Add(TextCell(it.SourceEntityType, st));
                     row.Cells.Add(TextCell(it.MaterialName, st));
+                    row.Cells.Add(TextCell(ExtractColorDisplay(it.MaterialName, it.Layer), cst));
                     row.Cells.Add(TextCell(it.ShapeKindLabel, st));
                     row.Cells.Add(TextCell(it.SizeSpec, st));
                     row.Cells.Add(TextCell(it.ElevationText, st));
@@ -251,10 +280,66 @@ namespace HungTri.BklAddin.Export
                     row.Cells.Add(TextCell(it.StatusNote, st));
                     s2.Rows.Add(row);
                 }
+
+                if (detailItems != null && detailItems.Count > 0)
+                {
+                    s2.AutoFilterRef = string.Format("A3:{0}{1}", ColIndexToLetter(s2.ColWidths.Length - 1), 3 + detailItems.Count);
+                }
             }
             sheets.Add(s2);
 
             WriteWorkbook(filePath, sheets);
+        }
+
+        private static string ExtractColorDisplay(string materialName, string layerName)
+        {
+            string mat = (materialName ?? "").Trim();
+            if (!string.IsNullOrEmpty(mat))
+            {
+                int idx = mat.IndexOf(" - màu ", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    string raw = mat.Substring(idx + 3).Trim();
+                    if (raw.Length > 0)
+                    {
+                        return char.ToUpper(raw[0], CultureInfo.CurrentCulture) + raw.Substring(1);
+                    }
+                }
+                int dashIdx = mat.LastIndexOf(" - ", StringComparison.Ordinal);
+                if (dashIdx >= 0 && dashIdx + 3 < mat.Length)
+                {
+                    string tail = mat.Substring(dashIdx + 3).Trim();
+                    if (tail.StartsWith("#", StringComparison.Ordinal) ||
+                        tail.StartsWith("RAL", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return tail;
+                    }
+                }
+                if (mat.IndexOf("HDG", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    mat.IndexOf("nhúng nóng", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return "HDG (Mạ kẽm)";
+                }
+                if (mat.IndexOf("tôn mạ kẽm", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return "TMK (Mạ kẽm)";
+                }
+            }
+
+            string lay = (layerName ?? "").Trim().ToUpperInvariant();
+            if (!string.IsNullOrEmpty(lay))
+            {
+                if (lay.EndsWith("_CAM") || lay.Contains("_CAM_")) return "Màu cam";
+                if (lay.EndsWith("_DEN") || lay.Contains("_DEN_")) return "Màu đen";
+                if (lay.EndsWith("_XANH_DUONG")) return "Màu xanh dương";
+                if (lay.EndsWith("_XANH_LA")) return "Màu xanh lá";
+                if (lay.EndsWith("_XAM") || lay.Contains("_XAM_")) return "Màu xám";
+                if (lay.EndsWith("_VANG") || lay.Contains("_VANG_")) return "Màu vàng";
+                if (lay.EndsWith("_DO") || lay.Contains("_DO_")) return "Màu đỏ";
+                if (lay.EndsWith("_TRANG") || lay.Contains("_TRANG_")) return "Màu trắng";
+            }
+
+            return "-";
         }
 
         private static RowSpec MakeBannerRow(string text, int styleIdx, double height)
@@ -474,7 +559,12 @@ namespace HungTri.BklAddin.Export
                 }
                 sb.Append("</row>");
             }
-            sb.Append("</sheetData></worksheet>");
+            sb.Append("</sheetData>");
+            if (!string.IsNullOrEmpty(sheet.AutoFilterRef))
+            {
+                sb.AppendFormat("<autoFilter ref=\"{0}\"/>", SecurityElement.Escape(sheet.AutoFilterRef));
+            }
+            sb.Append("</worksheet>");
             return sb.ToString();
         }
 

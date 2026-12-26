@@ -85,6 +85,8 @@ namespace HungTri.BklAddin.UI
             public bool Propagate = true;
             public bool IncludeBlocks = true;
             public bool IncludeAccessories = true;
+            public double TmcStickLengthM = 2.5;
+            public bool IncludeTmcAccessories = true;
             public bool OnlyQa = false;
             public string SearchQuery = "";
             public string BatchSpec = "600x300";
@@ -193,6 +195,9 @@ namespace HungTri.BklAddin.UI
         private Button _btnStep2ListLayer;
         private Button _btnStep2ClearLayer;
         private Button _btnStep3Scan;
+        private StackPanel _pnlTmcStickOptions;
+        private ComboBox _cboTmcStickLen;
+        private CheckBox _chkTmcVtp;
         private ComboBox _cboMaterial;
         private TextBlock _lblSelectedLayers;
         private Button _btnToggleAdvanced;
@@ -766,9 +771,58 @@ namespace HungTri.BklAddin.UI
             _btnStep3Scan = new Button();
             _btnStep3Scan.Content = "3. Quét BKL";
             _btnStep3Scan.Style = (Style)this.FindResource("BtnPrimary");
-            _btnStep3Scan.Margin = new Thickness(0, 0, 0, 4);
+            _btnStep3Scan.Margin = new Thickness(0, 0, 8, 4);
             _btnStep3Scan.Click += OnScanClick;
             stepRow.Children.Add(_btnStep3Scan);
+
+            // TMC-specific quick options: Stick length (2.5m / 3m) + Auxiliary Materials (VTP)
+            _pnlTmcStickOptions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 0, 4),
+                Visibility = Visibility.Collapsed
+            };
+            Border tmcSep = new Border
+            {
+                Width = 1,
+                Height = 20,
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            tmcSep.SetResourceReference(Border.BackgroundProperty, "BrushBorder");
+            _pnlTmcStickOptions.Children.Add(tmcSep);
+
+            TextBlock lblStick = CreateSectionLabel("CÂY");
+            lblStick.VerticalAlignment = VerticalAlignment.Center;
+            lblStick.Margin = new Thickness(0, 0, 6, 0);
+            _pnlTmcStickOptions.Children.Add(lblStick);
+
+            _cboTmcStickLen = new ComboBox
+            {
+                Width = 72,
+                Height = 30,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0),
+                ToolTip = "Chiều dài 1 cây thang / khay / máng cáp tiêu chuẩn (2.5m hoặc 3m) để tính Bát nối, Bát te & Bulong M8"
+            };
+            _cboTmcStickLen.Items.Add("2.5 m");
+            _cboTmcStickLen.Items.Add("3.0 m");
+            _cboTmcStickLen.SelectedIndex = 0;
+            _cboTmcStickLen.SelectionChanged += OnTmcAuxOptionChanged;
+            _pnlTmcStickOptions.Children.Add(_cboTmcStickLen);
+
+            _chkTmcVtp = new CheckBox
+            {
+                Content = "Bốc VTP",
+                IsChecked = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "Tự động bốc Vật tư phụ: Bát nối (cặp), Bát te đầu máng cáp (cái), Bulon kẽm M8 + Tán + Vòng đệm (bộ)"
+            };
+            _chkTmcVtp.Checked += OnTmcAuxOptionChanged;
+            _chkTmcVtp.Unchecked += OnTmcAuxOptionChanged;
+            _pnlTmcStickOptions.Children.Add(_chkTmcVtp);
+            stepRow.Children.Add(_pnlTmcStickOptions);
 
             stack.Children.Add(stepRow);
 
@@ -1347,6 +1401,8 @@ namespace HungTri.BklAddin.UI
             st.Propagate = _chkPropagate.IsChecked == true;
             st.IncludeBlocks = _chkIncludeBlocks.IsChecked == true;
             st.IncludeAccessories = _chkIncludeAccessories.IsChecked == true;
+            st.TmcStickLengthM = (_cboTmcStickLen != null && _cboTmcStickLen.SelectedIndex == 1) ? 3.0 : 2.5;
+            st.IncludeTmcAccessories = (_chkTmcVtp == null || _chkTmcVtp.IsChecked == true);
             st.OnlyQa = _chkOnlyQa.IsChecked == true;
             st.SearchQuery = _txtSearchDetail.Text ?? "";
             st.BatchSpec = _txtBatchSpec.Text ?? "";
@@ -1399,6 +1455,18 @@ namespace HungTri.BklAddin.UI
             _chkPropagate.IsChecked = st.Propagate;
             _chkIncludeBlocks.IsChecked = st.IncludeBlocks;
             _chkIncludeAccessories.IsChecked = st.IncludeAccessories;
+            if (_cboTmcStickLen != null)
+            {
+                _cboTmcStickLen.SelectedIndex = (st.TmcStickLengthM >= 2.9) ? 1 : 0;
+            }
+            if (_chkTmcVtp != null)
+            {
+                _chkTmcVtp.IsChecked = st.IncludeTmcAccessories;
+            }
+            if (_pnlTmcStickOptions != null)
+            {
+                _pnlTmcStickOptions.Visibility = (sys == MepSystemType.CableTray) ? Visibility.Visible : Visibility.Collapsed;
+            }
             _chkOnlyQa.IsChecked = st.OnlyQa;
             _txtSearchDetail.Text = st.SearchQuery ?? "";
             _txtBatchSpec.Text = st.BatchSpec ?? "";
@@ -1789,7 +1857,34 @@ namespace HungTri.BklAddin.UI
             cfg.EnablePropagation = _chkPropagate.IsChecked == true;
             cfg.IncludeBlocksOnLayer = _chkIncludeBlocks.IsChecked == true;
             cfg.IncludeHvacGrillesAndDampers = _chkIncludeAccessories.IsChecked == true;
+            cfg.TmcStickLengthM = (_cboTmcStickLen != null && _cboTmcStickLen.SelectedIndex == 1) ? 3.0 : 2.5;
+            cfg.IncludeTmcAccessories = (_chkTmcVtp == null || _chkTmcVtp.IsChecked == true);
             return cfg;
+        }
+
+        private void OnTmcAuxOptionChanged(object sender, RoutedEventArgs e)
+        {
+            if (_isLoadingState) return;
+            double stickM = (_cboTmcStickLen != null && _cboTmcStickLen.SelectedIndex == 1) ? 3.0 : 2.5;
+            bool incVtp = (_chkTmcVtp == null || _chkTmcVtp.IsChecked == true);
+            if (_lastConfig != null)
+            {
+                _lastConfig.TmcStickLengthM = stickM;
+                _lastConfig.IncludeTmcAccessories = incVtp;
+            }
+            if (_lastResult != null && _lastResult.Items != null && _lastResult.Items.Count > 0 && _lastConfig != null)
+            {
+                GeometryEngine.RebuildSummary(_lastResult, _lastConfig);
+                BindSplitSummaries();
+                SaveCurrentSystemState();
+                SetStatus(incVtp
+                    ? string.Format("[TMC] Đã cập nhật Vật tư phụ theo cây tiêu chuẩn {0:0.#} m.", stickM)
+                    : "[TMC] Đã tắt tự động bốc Vật tư phụ.");
+            }
+            else
+            {
+                SaveCurrentSystemState();
+            }
         }
 
         private void OnScanClick(object sender, RoutedEventArgs e)
@@ -2076,7 +2171,14 @@ namespace HungTri.BklAddin.UI
                     matches.Add(it);
                 }
             }
-            if (matches.Count == 0) return;
+            if (matches.Count == 0)
+            {
+                if (!string.IsNullOrEmpty(row.FormulaDetail))
+                {
+                    SetStatus(string.Format("[{0}] {1}: {2}", row.ShapeKindLabel, row.SizeSpec, row.FormulaDetail));
+                }
+                return;
+            }
 
             string sig = "S|" + row.ShapeKindLabel + "|" + row.SizeSpec;
             DateTime now = DateTime.UtcNow;
@@ -2322,9 +2424,16 @@ namespace HungTri.BklAddin.UI
                             ShapeKindLabel = r.ShapeKindLabel,
                             SizeSpec = r.SizeSpec,
                             SheetThicknessMm = r.SheetThicknessMm,
-                            PrimaryUnit = r.PrimaryUnit
+                            PrimaryUnit = r.PrimaryUnit,
+                            FormulaDetail = r.FormulaDetail
                         };
                         map[key] = acc;
+                    }
+                    else if (!string.IsNullOrEmpty(r.FormulaDetail))
+                    {
+                        acc.FormulaDetail = string.IsNullOrEmpty(acc.FormulaDetail)
+                            ? r.FormulaDetail
+                            : (acc.FormulaDetail + " | " + r.FormulaDetail);
                     }
                     acc.Count += r.Count;
                     acc.TotalLengthM += r.TotalLengthM;

@@ -93,6 +93,8 @@ namespace HungTri.BklAddin.Core
         public bool IncludeBlocksOnLayer { get; set; }
         public bool IncludeHvacGrillesAndDampers { get; set; }
         public double InsulationThicknessMm { get; set; }
+        public double TmcStickLengthM { get; set; }
+        public bool IncludeTmcAccessories { get; set; }
 
         public TakeoffConfig()
         {
@@ -114,6 +116,8 @@ namespace HungTri.BklAddin.Core
             IncludeBlocksOnLayer = true;
             IncludeHvacGrillesAndDampers = true;
             InsulationThicknessMm = 0.0;
+            TmcStickLengthM = 2.5;
+            IncludeTmcAccessories = true;
         }
     }
 
@@ -575,9 +579,14 @@ namespace HungTri.BklAddin.Core
             string up = layerName.Trim().ToUpperInvariant();
 
             // 1. TMC & Ống luồn dây điện (Thang / Máng cáp + Conduit PVC/EMT/IMC/FMC) — check BEFORE general Electrical
-            if (up.Contains("TMC") || up.Contains("MANGCAP") || up.Contains("MANG_CAP") ||
-                up.Contains("THANGCAP") || up.Contains("THANG_CAP") ||
-                up.Contains("CABLE_TRAY") || up.Contains("CABLETRAY") ||
+            bool isTrayLayer = (up.Contains("CABLE_TRAY") || up.Contains("CABLETRAY") || up.Contains("CABL-TRAY") ||
+                                up.Contains("_TRAY") || up.Contains("-TRAY") || up.Contains("TRAY_") ||
+                                up.Contains("TRAY-") || up == "TRAY") &&
+                               !up.Contains("DRAIN") && !up.Contains("NGUNG") && !up.Contains("CONDENSATE");
+            if (up.Contains("TMC") || up.Contains("MANGCAP") || up.Contains("MANG_CAP") || up.Contains("MANG-CAP") ||
+                up.Contains("THANGCAP") || up.Contains("THANG_CAP") || up.Contains("THANG-CAP") ||
+                up.Contains("KHAYCAP") || up.Contains("KHAY_CAP") || up.Contains("KHAY-CAP") ||
+                isTrayLayer ||
                 up.Contains("TRUNKING") || up.Contains("LADDER") ||
                 up.Contains("CONDUIT") || up.Contains("MEP_ELEC_FLEX") ||
                 up.Contains("MEP_ELEC_STEEL") || up.Contains("ONG_DIEN"))
@@ -684,7 +693,8 @@ namespace HungTri.BklAddin.Core
             string up = layerName.Trim().ToUpperInvariant();
             return up.EndsWith("_TAM") || up.EndsWith("_TIM") || up.Contains("DUONG_TIM") ||
                    up.Contains("CENTERLINE") || up.EndsWith("_CENTER") ||
-                   up.EndsWith("_TEXT") || up.Contains("BANG_TINH");
+                   up.EndsWith("_TEXT") || up.EndsWith("-ANNO") || up.EndsWith("_ANNO") ||
+                   up.Contains("BANG_TINH");
         }
 
         public static bool IsLayerAllowedForSystem(string layerName, MepSystemType targetSys, bool strictMatchOnly = false)
@@ -722,6 +732,12 @@ namespace HungTri.BklAddin.Core
             else if (up == "MEP_ELEC_TMC" || up == "MEP_ELEC_TMC_GIA_DO")
             {
                 candidates = new string[] { "MEP_ELEC_TMC", "MEP_ELEC_TMC_GIA_DO" };
+            }
+            else if (up == "NTT_ELEC_TMC" || up == "NTT_ELEC_TMC_GIA_DO" ||
+                     up.StartsWith("NTT_ELEC_TRAY_") || up.StartsWith("NTT_ELEC_TRUNKING_") ||
+                     up.StartsWith("NTT_ELEC_LADDER_"))
+            {
+                candidates = new string[] { "NTT_ELEC_TMC_GIA_DO" };
             }
             else if (up == "MEP_HVAC_ONG_DONG_GAS" || up == "MEP_HVAC_ONG_DONG_LONG" || up == "MEP_HVAC_BO_CHIA_GAS")
             {

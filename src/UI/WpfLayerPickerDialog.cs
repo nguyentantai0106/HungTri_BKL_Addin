@@ -175,16 +175,39 @@ namespace HungTri.BklAddin.UI
             foot.Padding = new Thickness(16, 0, 16, 0);
 
             Grid fg = new Grid();
+            StackPanel leftBtns = new StackPanel();
+            leftBtns.Orientation = Orientation.Horizontal;
+            leftBtns.HorizontalAlignment = HorizontalAlignment.Left;
+
+            Button btnSelectAll = new Button();
+            btnSelectAll.Content = "Chọn tất cả";
+            btnSelectAll.Style = (Style)this.FindResource("BtnSecondary");
+            btnSelectAll.Margin = new Thickness(0, 0, 8, 0);
+            btnSelectAll.ToolTip = "Chọn toàn bộ các Layer đang hiển thị trong danh sách";
+            btnSelectAll.Click += delegate
+            {
+                foreach (object obj in _lstLayers.Items)
+                {
+                    CheckBox cb = obj as CheckBox;
+                    if (cb != null && cb.Content is string)
+                    {
+                        _selected.Add((string)cb.Content);
+                    }
+                }
+                PopulateList();
+            };
+            leftBtns.Children.Add(btnSelectAll);
+
             Button btnClear = new Button();
             btnClear.Content = "Bỏ chọn hết";
             btnClear.Style = (Style)this.FindResource("BtnSecondary");
-            btnClear.HorizontalAlignment = HorizontalAlignment.Left;
             btnClear.Click += delegate
             {
                 _selected.Clear();
                 PopulateList();
             };
-            fg.Children.Add(btnClear);
+            leftBtns.Children.Add(btnClear);
+            fg.Children.Add(leftBtns);
 
             StackPanel rightBtns = new StackPanel();
             rightBtns.Orientation = Orientation.Horizontal;

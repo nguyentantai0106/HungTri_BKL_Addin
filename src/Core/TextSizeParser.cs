@@ -16,9 +16,9 @@ namespace HungTri.BklAddin.Core
             @"(?<w1>\d{2,4})\s*[xX×\*]\s*(?<h1>\d{2,4})\s*(?:-|->|=>|/|>)\s*(?<w2>\d{2,4})\s*[xX×\*]\s*(?<h2>\d{2,4})",
             RegexOptions.Compiled);
 
-        // Rectangular WxH: 800x400, W800xH400, 300*100, 1000×500
+        // Rectangular WxH: 800x400, W800xH400, 100Wx50H, 100wx50h, 300*100, 1000×500
         private static readonly Regex RectWxHRegex = new Regex(
-            @"(?:^|[^0-9A-Za-z])(?:[WwRr]\s*)?(?<w>\d{2,4})\s*[xX×\*]\s*(?:[HhCc]\s*)?(?<h>\d{2,4})(?:\s*[mM]{2})?(?:$|[^0-9xX×\*])",
+            @"(?:^|[^0-9A-Za-z])(?:[WwRr]\s*)?(?<w>\d{2,4})\s*[Ww]?\s*[xX×\*]\s*(?:[HhCc]\s*)?(?<h>\d{2,4})(?:\s*[Hh](?![0-9])|(?:\s*[mM]{2})?(?:$|[^0-9xX×\*]))",
             RegexOptions.Compiled);
 
         // Dual copper pipe: Ø22.2/Ø12.7 or Ø15.9+Ø9.5 or D19.1-D9.5 or 15.9/9.5 or Ø9.52/Ø15.88

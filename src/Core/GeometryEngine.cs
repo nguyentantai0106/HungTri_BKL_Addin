@@ -294,7 +294,345 @@ namespace HungTri.BklAddin.Core
                 if (c != 0) return c;
                 return string.Compare(a.SizeSpec, b.SizeSpec, StringComparison.OrdinalIgnoreCase);
             });
+            AppendTmcAuxiliaryMaterials(res.Items, sorted, cfg);
             res.Summary = sorted;
+        }
+
+        private class TmcAuxJointBucket
+        {
+            public string SystemLabel;
+            public string TrayKind;        // "khay cáp" | "máng cáp Trunking" | "thang cáp"
+            public string MatTag;          // "STĐ" | "HDG" | "TMK"
+            public bool IsHotDipOrZinc;
+            public string ColorSuffix;     // e.g. " - màu cam (#F97316)"
+            public string VtpMaterialName;
+            public double HeightMm;
+            public int StickCount;
+            public double StraightLenM;
+            public int ElbowCount;
+            public int ReducerCount;
+            public int TeeCount;
+            public int CrossCount;
+
+            public int FittingJoints
+            {
+                get { return ElbowCount + ReducerCount + TeeCount * 2 + CrossCount * 3; }
+            }
+
+            public int TotalJoints
+            {
+                get { return StickCount + FittingJoints; }
+            }
+        }
+
+        private class TmcStraightRunAcc
+        {
+            public string BucketKey;
+            public double TotalLenM;
+        }
+
+        private static void AppendTmcAuxiliaryMaterials(List<TakeoffItem> items, List<TakeoffSummaryRow> summary, TakeoffConfig cfg)
+        {
+            if (items == null || items.Count == 0 || summary == null || cfg == null || !cfg.IncludeTmcAccessories)
+            {
+                return;
+            }
+
+            double stickLen = (cfg.TmcStickLengthM >= 0.5 && cfg.TmcStickLengthM <= 12.0) ? cfg.TmcStickLengthM : 2.5;
+            Dictionary<string, TmcAuxJointBucket> buckets = new Dictionary<string, TmcAuxJointBucket>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, TmcStraightRunAcc> straightRuns = new Dictionary<string, TmcStraightRunAcc>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (TakeoffItem it in items)
+            {
+                if (it == null) continue;
+                if (it.ShapeKind == EntityShapeKind.CableTraySupport ||
+                    it.ShapeKind == EntityShapeKind.ConduitPipe ||
+                    it.ShapeKind == EntityShapeKind.ConduitFitting ||
+                    it.ShapeKind == EntityShapeKind.ElectricalEquipment ||
+                    it.ShapeKind == EntityShapeKind.LightingFixture ||
+                    it.ShapeKind == EntityShapeKind.SwitchSocket ||
+                    it.ShapeKind == EntityShapeKind.ElvDevice)
+                {
+                    continue;
+                }
+
+                string mat = (it.MaterialName ?? "").Trim();
+                string spec = (it.SizeSpec ?? "").Trim();
+                string probe = (mat + " " + spec).ToLowerInvariant();
+
+                string trayKind = null;
+                if (probe.Contains("thang cáp") || probe.Contains("cable ladder") || probe.Contains("ladder"))
+                {
+                    trayKind = "thang cáp";
+                }
+                else if (probe.Contains("trunking"))
+                {
+                    trayKind = "máng cáp Trunking";
+                }
+                else if (probe.Contains("khay cáp") || probe.Contains("máng cáp") || probe.Contains("cable tray"))
+                {
+                    trayKind = "khay cáp";
+                }
+                else if (cfg.SystemType == MepSystemType.CableTray &&
+                         (it.ShapeKind == EntityShapeKind.Straight ||
+                          it.ShapeKind == EntityShapeKind.Elbow ||
+                          it.ShapeKind == EntityShapeKind.Reducer ||
+                          it.ShapeKind == EntityShapeKind.TeeOrCross))
+                {
+                    string cfgMat = (cfg.MaterialName ?? "").ToLowerInvariant();
+                    if (cfgMat.Contains("thang cáp") || cfgMat.Contains("ladder")) trayKind = "thang cáp";
+                    else if (cfgMat.Contains("trunking")) trayKind = "máng cáp Trunking";
+                    else trayKind = "khay cáp";
+                }
+
+                if (string.IsNullOrEmpty(trayKind)) continue;
+
+                // Determine finish (HDG / TMK / STĐ) and paint color suffix
+                bool isHdg = probe.Contains("hdg") || probe.Contains("nhúng nóng");
+                bool isZinc = !isHdg && (probe.Contains("tôn mạ kẽm") || spec.IndexOf(" - TMK", StringComparison.OrdinalIgnoreCase) >= 0);
+                string matTag = isHdg ? "HDG" : (isZinc ? "TMK" : "STĐ");
+                bool isGalv = isHdg || isZinc;
+
+                string colorSuffix = "";
+                if (!isGalv)
+                {
+                    int cIdx = mat.IndexOf(" - màu ", StringComparison.OrdinalIgnoreCase);
+                    if (cIdx >= 0)
+                    {
+                        colorSuffix = mat.Substring(cIdx);
+                    }
+                    else
+                    {
+                        int dIdx = mat.LastIndexOf(" - ", StringComparison.Ordinal);
+                        if (dIdx >= 0 && dIdx + 3 < mat.Length)
+                        {
+                            string tail = mat.Substring(dIdx + 3).Trim();
+                            if (tail.StartsWith("#", StringComparison.Ordinal) ||
+                                tail.StartsWith("RAL", StringComparison.OrdinalIgnoreCase))
+                            {
+                                colorSuffix = " - " + tail;
+                            }
+                        }
+                    }
+                }
+
+                string vtpMatName;
+                if (isHdg)
+                {
+                    vtpMatName = "Vật tư phụ " + trayKind + " mạ kẽm nhúng nóng (HDG)";
+                }
+                else if (isZinc)
+                {
+                    vtpMatName = "Vật tư phụ " + trayKind + " tôn mạ kẽm";
+                }
+                else
+                {
+                    vtpMatName = "Vật tư phụ " + trayKind + " sơn tĩnh điện" + colorSuffix;
+                }
+
+                // Resolve tray height H (mm)
+                double hMm = it.HeightMm;
+                if (hMm <= 0.0)
+                {
+                    Match mH = Regex.Match(spec, @"[xX×](\d{2,3})[Hh]");
+                    if (mH.Success) hMm = ParseInvDouble(mH.Groups[1].Value);
+                }
+                if (hMm <= 0.0)
+                {
+                    hMm = cfg.DefaultHeightMm > 0.0 ? cfg.DefaultHeightMm : 100.0;
+                }
+                double hRounded = Math.Round(hMm, 0);
+                double wRounded = Math.Round(it.WidthMm > 0 ? it.WidthMm : it.GeomWidthMm, 0);
+
+                string bucketKey = string.Format(CultureInfo.InvariantCulture, "{0}|{1}|{2}|{3:0}",
+                    trayKind, matTag, colorSuffix, hRounded);
+
+                TmcAuxJointBucket bucket;
+                if (!buckets.TryGetValue(bucketKey, out bucket))
+                {
+                    bucket = new TmcAuxJointBucket
+                    {
+                        SystemLabel = string.IsNullOrEmpty(it.SystemLabel) ? cfg.SystemLabel : it.SystemLabel,
+                        TrayKind = trayKind,
+                        MatTag = matTag,
+                        IsHotDipOrZinc = isGalv,
+                        ColorSuffix = colorSuffix,
+                        VtpMaterialName = vtpMatName,
+                        HeightMm = hRounded
+                    };
+                    buckets[bucketKey] = bucket;
+                }
+
+                int qty = it.Quantity > 0 ? it.Quantity : 1;
+                if ((it.ShapeKind == EntityShapeKind.Straight || it.ShapeKind == EntityShapeKind.PipeLine) && it.LengthM > 0.001)
+                {
+                    // Group straight length by (bucket + width) before ceiling to stick count
+                    string runKey = string.Format(CultureInfo.InvariantCulture, "{0}|W{1:0}", bucketKey, wRounded);
+                    TmcStraightRunAcc acc;
+                    if (!straightRuns.TryGetValue(runKey, out acc))
+                    {
+                        acc = new TmcStraightRunAcc { BucketKey = bucketKey, TotalLenM = 0.0 };
+                        straightRuns[runKey] = acc;
+                    }
+                    acc.TotalLenM += it.LengthM;
+                }
+                else if (it.ShapeKind == EntityShapeKind.Elbow)
+                {
+                    bucket.ElbowCount += qty;
+                }
+                else if (it.ShapeKind == EntityShapeKind.Reducer)
+                {
+                    bucket.ReducerCount += qty;
+                }
+                else if (it.ShapeKind == EntityShapeKind.TeeOrCross)
+                {
+                    bool isCross = spec.IndexOf("Chữ thập", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   spec.IndexOf("Ngã tư", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                   spec.IndexOf("Cross", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (isCross) bucket.CrossCount += qty;
+                    else bucket.TeeCount += qty;
+                }
+            }
+
+            // Convert each straight run total length into standard sticks (2.5m or 3m)
+            foreach (TmcStraightRunAcc run in straightRuns.Values)
+            {
+                if (run.TotalLenM <= 0.001) continue;
+                int sticks = (int)Math.Ceiling(run.TotalLenM / stickLen);
+                if (sticks < 1) sticks = 1;
+                TmcAuxJointBucket b = buckets[run.BucketKey];
+                b.StickCount += sticks;
+                b.StraightLenM += run.TotalLenM;
+            }
+
+            List<TmcAuxJointBucket> sortedBuckets = new List<TmcAuxJointBucket>();
+            foreach (TmcAuxJointBucket b in buckets.Values)
+            {
+                if (b.TotalJoints > 0) sortedBuckets.Add(b);
+            }
+            if (sortedBuckets.Count == 0) return;
+
+            sortedBuckets.Sort(delegate(TmcAuxJointBucket a, TmcAuxJointBucket b)
+            {
+                int c = string.Compare(a.VtpMaterialName, b.VtpMaterialName, StringComparison.OrdinalIgnoreCase);
+                if (c != 0) return c;
+                return a.HeightMm.CompareTo(b.HeightMm);
+            });
+
+            string sysLabel = sortedBuckets[0].SystemLabel;
+            int totalJointsAll = 0;
+            int totalSticksAll = 0;
+            int totalFitJointsAll = 0;
+            int stdJointsH50 = 0, stdJointsH100 = 0;
+            int hdgJointsH50 = 0, hdgJointsH100 = 0;
+
+            // 1. Bát nối khay / trunking / thang (ĐVT: cặp) — tách theo Loại + H + Vật liệu & Màu sắc
+            foreach (TmcAuxJointBucket b in sortedBuckets)
+            {
+                int joints = b.TotalJoints;
+                totalJointsAll += joints;
+                totalSticksAll += b.StickCount;
+                totalFitJointsAll += b.FittingJoints;
+
+                bool isLowH = (b.HeightMm <= 50.5);
+                if (b.IsHotDipOrZinc)
+                {
+                    if (isLowH) hdgJointsH50 += joints;
+                    else hdgJointsH100 += joints;
+                }
+                else
+                {
+                    if (isLowH) stdJointsH50 += joints;
+                    else stdJointsH100 += joints;
+                }
+
+                List<string> fParts = new List<string>();
+                if (b.StickCount > 0)
+                    fParts.Add(string.Format(CultureInfo.InvariantCulture, "{0} cây ({1:0.00}m/{2:0.#}m)", b.StickCount, b.StraightLenM, stickLen));
+                if (b.ElbowCount > 0)
+                    fParts.Add(string.Format("{0} co", b.ElbowCount));
+                if (b.ReducerCount > 0)
+                    fParts.Add(string.Format("{0} giảm", b.ReducerCount));
+                if (b.TeeCount > 0)
+                    fParts.Add(string.Format("2×{0} tê", b.TeeCount));
+                if (b.CrossCount > 0)
+                    fParts.Add(string.Format("3×{0} chữ thập", b.CrossCount));
+
+                TakeoffSummaryRow spliceRow = new TakeoffSummaryRow
+                {
+                    SystemLabel = sysLabel,
+                    MaterialName = b.VtpMaterialName,
+                    ShapeKindLabel = "Vật tư phụ",
+                    SizeSpec = string.Format(CultureInfo.InvariantCulture, "Bát nối {0} {1:0}H - {2}", b.TrayKind, b.HeightMm, b.MatTag),
+                    SheetThicknessMm = 0.0,
+                    Count = joints,
+                    TotalLengthM = 0.0,
+                    TotalAreaM2 = 0.0,
+                    TotalLengthWithWasteM = 0.0,
+                    TotalAreaWithWasteM2 = 0.0,
+                    PrimaryUnit = "cặp",
+                    FormulaDetail = "= " + string.Join(" + ", fParts.ToArray()) + string.Format(" = {0} cặp", joints)
+                };
+                summary.Add(spliceRow);
+            }
+
+            // 2. Bát te đầu máng cáp: tại mỗi mối nối = 1 cái
+            if (totalJointsAll > 0)
+            {
+                summary.Add(new TakeoffSummaryRow
+                {
+                    SystemLabel = sysLabel,
+                    MaterialName = "Vật tư phụ thang máng cáp (Chung)",
+                    ShapeKindLabel = "Vật tư phụ",
+                    SizeSpec = "Bát te đầu máng cáp",
+                    SheetThicknessMm = 0.0,
+                    Count = totalJointsAll,
+                    PrimaryUnit = "cái",
+                    FormulaDetail = string.Format(CultureInfo.InvariantCulture,
+                        "= 1 × {0} mối nối ({1} cây {2:0.#}m + {3} mối nối PK)",
+                        totalJointsAll, totalSticksAll, stickLen, totalFitJointsAll)
+                });
+            }
+
+            // 3. Bulon kẽm M8 + Tán + Vòng đệm (cho sơn tĩnh điện: H <= 50 -> 4 bộ/mối nối, H > 50 -> 8 bộ/mối nối)
+            int stdBolts = stdJointsH50 * 4 + stdJointsH100 * 8;
+            if (stdBolts > 0)
+            {
+                List<string> bParts = new List<string>();
+                if (stdJointsH50 > 0) bParts.Add(string.Format("4×{0} (H≤50)", stdJointsH50));
+                if (stdJointsH100 > 0) bParts.Add(string.Format("8×{0} (H>50)", stdJointsH100));
+                summary.Add(new TakeoffSummaryRow
+                {
+                    SystemLabel = sysLabel,
+                    MaterialName = "Vật tư phụ thang máng cáp sơn tĩnh điện",
+                    ShapeKindLabel = "Vật tư phụ",
+                    SizeSpec = "Bulon kẽm M8 + Tán + Vòng đệm",
+                    SheetThicknessMm = 0.0,
+                    Count = stdBolts,
+                    PrimaryUnit = "bộ",
+                    FormulaDetail = "= " + string.Join(" + ", bParts.ToArray()) + string.Format(" = {0} bộ", stdBolts)
+                });
+            }
+
+            // 4. Bulon kẽm M8 + Tán + Vòng đệm (nhúng nóng) — chỉ dùng cho thang, khay, trunking nhúng nóng / mạ kẽm
+            int hdgBolts = hdgJointsH50 * 4 + hdgJointsH100 * 8;
+            if (hdgBolts > 0)
+            {
+                List<string> bParts = new List<string>();
+                if (hdgJointsH50 > 0) bParts.Add(string.Format("4×{0} (H≤50)", hdgJointsH50));
+                if (hdgJointsH100 > 0) bParts.Add(string.Format("8×{0} (H>50)", hdgJointsH100));
+                summary.Add(new TakeoffSummaryRow
+                {
+                    SystemLabel = sysLabel,
+                    MaterialName = "Vật tư phụ thang máng cáp mạ kẽm nhúng nóng (HDG)",
+                    ShapeKindLabel = "Vật tư phụ",
+                    SizeSpec = "Bulon kẽm M8 + Tán + Vòng đệm (nhúng nóng)",
+                    SheetThicknessMm = 0.0,
+                    Count = hdgBolts,
+                    PrimaryUnit = "bộ",
+                    FormulaDetail = "= " + string.Join(" + ", bParts.ToArray()) + string.Format(" = {0} bộ", hdgBolts)
+                });
+            }
         }
 
         private static string BuildSummaryFormulaDetail(TakeoffSummaryRow row, List<TakeoffItem> members)
@@ -1662,7 +2000,23 @@ namespace HungTri.BklAddin.Core
                 {
                     item.MaterialName = fitFam;
                     if (isSupportName) { item.ShapeKind = EntityShapeKind.CableTraySupport; item.SizeSpec = "Giá đỡ " + wxh; }
-                    else if (isTeeName) { item.ShapeKind = EntityShapeKind.TeeOrCross; item.SizeSpec = (up.Contains("CROSS") ? "Ngã tư " : "Tê ") + wxh; }
+                    else if (isTeeName)
+                    {
+                        item.ShapeKind = EntityShapeKind.TeeOrCross;
+                        if (up.Contains("CROSS"))
+                        {
+                            item.SizeSpec = "Ngã tư " + wxh;
+                        }
+                        else
+                        {
+                            string w3 = widthMm > 0
+                                ? (thickMm > 0.05
+                                    ? string.Format(CultureInfo.InvariantCulture, "{0:0}/{0:0}/{0:0}Wx{1:0}Hx{2:0.##}mm", widthMm, heightMm, thickMm)
+                                    : string.Format(CultureInfo.InvariantCulture, "{0:0}/{0:0}/{0:0}Wx{1:0}H", widthMm, heightMm))
+                                : wxh;
+                            item.SizeSpec = "Tê " + w3;
+                        }
+                    }
                     else if (isReducerName) { item.ShapeKind = EntityShapeKind.Reducer; item.SizeSpec = "Giảm " + wxh; }
                     else { item.ShapeKind = EntityShapeKind.Elbow; item.SizeSpec = (up.Contains("45") ? "Co 45° " : "Co 90° ") + wxh; }
                 }
@@ -2288,26 +2642,50 @@ namespace HungTri.BklAddin.Core
                 {
                     item.MaterialName = fittingFamily;
                     item.ShapeKind = EntityShapeKind.TeeOrCross;
-                    // Parse main & branch widths from "NTT_Tee_Tray_400x200" -> "Tê khay cáp 400/200/400Wx100Hx1.5T - STĐ"
+                    // Parse widths from "NTT_Tee_Tray_400x200x300" or "NTT_Tee_Tray_400x200" or equal tee "NTT_Tee_Tray_100x100"
+                    // Always write full 3-branch format: e.g. "Tê khay cáp 100/100/100Wx100Hx1.2T - STĐ"
+                    Match mTee3 = Regex.Match(bName ?? "", @"(?:^|[_-])(\d{2,4})[xX×](\d{2,4})[xX×](\d{2,4})(?:\D|$)");
                     Match mTee = Regex.Match(bName ?? "", @"(?:^|[_-])(\d{2,4})[xX×](\d{2,4})(?:\D|$)");
-                    if (mTee.Success && !string.Equals(mTee.Groups[1].Value, mTee.Groups[2].Value, StringComparison.Ordinal))
+                    if (mTee3.Success)
+                    {
+                        string w3 = string.Format("{0}/{1}/{2}W{3}", mTee3.Groups[1].Value, mTee3.Groups[2].Value, mTee3.Groups[3].Value, hAndT);
+                        item.SizeSpec = string.Format("Tê {0} {1}", trayTypeLower, w3);
+                    }
+                    else if (mTee.Success)
                     {
                         string w3 = string.Format("{0}/{1}/{0}W{2}", mTee.Groups[1].Value, mTee.Groups[2].Value, hAndT);
                         item.SizeSpec = string.Format("Tê {0} {1}", trayTypeLower, w3);
                     }
                     else
                     {
-                        item.SizeSpec = string.Format("Tê {0} {1}", trayTypeLower, wxh);
+                        string w3 = widthMm > 0
+                            ? string.Format(CultureInfo.InvariantCulture, "{0:0}/{0:0}/{0:0}W{1}", widthMm, hAndT)
+                            : wxh;
+                        item.SizeSpec = string.Format("Tê {0} {1}", trayTypeLower, w3);
                     }
                 }
                 else if (upName.Contains("REDUCER") || upName.Contains("GIAM") || upName.Contains("CONLECH"))
                 {
                     item.MaterialName = fittingFamily;
                     item.ShapeKind = EntityShapeKind.Reducer;
-                    // Parse "NTT_Reducer_Tray_400x200" or "NTT_Reducer_Tray_400x200_H100x50"
-                    Match mRedH = Regex.Match(bName ?? "", @"(\d{2,4})[xX×](\d{2,4})[_-]H?(\d{2,4})[xX×](\d{2,4})", RegexOptions.IgnoreCase);
+                    // Parse "NTT_ReducerH_Tray_100x100_100x50" (W1xH1_W2xH2) or "NTT_Reducer_Tray_400x200_H100x50" (W1xW2_H1xH2) or "NTT_Reducer_Tray_400x200"
+                    Match mRedHeightOnly = Regex.Match(bName ?? "", @"REDUCERH[_-][^0-9]*(\d{2,4})[xX×](\d{2,4})[_-](\d{2,4})[xX×](\d{2,4})", RegexOptions.IgnoreCase);
+                    Match mRedH = Regex.Match(bName ?? "", @"(\d{2,4})[xX×](\d{2,4})[_-]H(\d{2,4})[xX×](\d{2,4})", RegexOptions.IgnoreCase);
                     Match mRed = Regex.Match(bName ?? "", @"(?:^|[_-])(\d{2,4})[xX×](\d{2,4})(?:\D|$)");
-                    if (mRedH.Success)
+                    if (mRedHeightOnly.Success)
+                    {
+                        string tPart = thicknessMm > 0.05
+                            ? string.Format(CultureInfo.InvariantCulture, "x{0:0.##}T - {1}", thicknessMm, matShort)
+                            : (" - " + matShort);
+                        string rw1 = mRedHeightOnly.Groups[1].Value;
+                        string rh1 = mRedHeightOnly.Groups[2].Value;
+                        string rw2 = mRedHeightOnly.Groups[3].Value;
+                        string rh2 = mRedHeightOnly.Groups[4].Value;
+                        string wPart = string.Equals(rw1, rw2, StringComparison.Ordinal) ? rw1 : (rw1 + "/" + rw2);
+                        item.SizeSpec = string.Format("Giảm {0} {1}Wx{2}/{3}H{4}",
+                            trayTypeLower, wPart, rh1, rh2, tPart);
+                    }
+                    else if (mRedH.Success)
                     {
                         string tPart = thicknessMm > 0.05
                             ? string.Format(CultureInfo.InvariantCulture, "x{0:0.##}T - {1}", thicknessMm, matShort)
@@ -2395,7 +2773,7 @@ namespace HungTri.BklAddin.Core
             double lum = (r * 0.299 + g * 0.587 + b * 0.114);
 
             string vnName;
-            if (delta < 28)
+            if (delta < 28 || (delta < 42 && lum < 75))
             {
                 if (lum >= 235) vnName = "màu trắng";
                 else if (lum >= 180) vnName = "màu ghi sáng";
